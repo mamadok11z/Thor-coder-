@@ -1,3 +1,4 @@
+
 name: Thor Coder Windows Build
 
 on:
@@ -11,17 +12,43 @@ permissions:
 
 jobs:
   build:
+    name: Build Thor Coder for Windows
     runs-on: windows-latest
-    timeout-minutes: 60
+    timeout-minutes: 90
 
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Extract Thor Coder
+      - name: Find and extract source archive
         shell: pwsh
         run: |
-          Expand-Archive -Path "THOR_CODER.zip" -DestinationPath "source" -Force
+          $archive = "THOR_CODER_FIXED.zip"
+
+          if (!(Test-Path $archive)) {
+            $archive = "THOR_CODER.zip"
+          }
+
+          if (!(Test-Path $archive)) {
+            throw "Thor Coder ZIP archive was not found."
+          }
+
+          Expand-Archive -Path $archive -DestinationPath "source" -Force
+
+          $project = Get-ChildItem "source" -Filter "package.json" -Recurse |
+            Where-Object {
+              Test-Path (Join-Path $_.DirectoryName "src-tauri/Cargo.toml")
+            } |
+            Select-Object -First 1
+
+          if (!$project) {
+            throw "Thor Coder project directory was not found."
+          }
+
+          $projectDir = $project.Directory.FullName
+          "THOR_PROJECT_DIR=$projectDir" | Out-File -FilePath $env:GITHUB_ENV -Append
+
+          Write-Host "Project directory: $projectDir"
 
       - name: Setup Node.js
         uses: actions/setup-node@v4
@@ -33,32 +60,41 @@ jobs:
         with:
           targets: x86_64-pc-windows-msvc
 
-      - name: Install dependencies
-        working-directory: source/THOR_CODER
-        run: npm install --no-audit --no-fund
+      - name: Setup Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.x"
+
+      - name: Install frontend dependencies
+        shell: pwsh
+        run: |
+          Set-Location $env:THOR_PROJECT_DIR
+          npm install --no-audit --no-fund
 
       - name: Verify language catalog
-        working-directory: source/THOR_CODER
-        run: python tools/verify-language-catalog.py
+        shell: pwsh
+        run: |
+          Set-Location $env:THOR_PROJECT_DIR
+          python tools/verify-language-catalog.py
 
-      - name: Check project
-        working-directory: source/THOR_CODER
-        run: npm run check
-
-      - name: Build frontend
-        working-directory: source/THOR_CODER
-        run: npm run build
+      - name: Check Svelte and TypeScript
+        shell: pwsh
+        run: |
+          Set-Location $env:THOR_PROJECT_DIR
+          npm run check
 
       - name: Build Windows installers
-        working-directory: source/THOR_CODER
-        run: npm run tauri -- build --bundles nsis,msi
+        shell: pwsh
+        run: |
+          Set-Location $env:THOR_PROJECT_DIR
+          npm run tauri -- build --bundles nsis,msi
 
-      - name: Upload installers
+      - name: Upload Windows installers
         uses: actions/upload-artifact@v4
         with:
-          name: Thor-Coder-Windows
+          name: Thor-Coder-Windows-Installers
           path: |
-            source/THOR_CODER/src-tauri/target/release/bundle/nsis/*.exe
-            source/THOR_CODER/src-tauri/target/release/bundle/msi/*.msi
+            source/**/target/release/bundle/nsis/*.exe
+            source/**/target/release/bundle/msi/*.msi
           if-no-files-found: error
           retention-days: 14
